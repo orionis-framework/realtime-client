@@ -1,6 +1,6 @@
 {
   "name": "@orionis-framework/realtime-client",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Dependency-free JavaScript client for the Orionis Realtime v1 JSON protocol.",
   "keywords": [
     "orionis",
@@ -33,8 +33,10 @@
     "test": "node --test test/*.test.js",
     "test:coverage": "node --experimental-test-coverage --test test/*.test.js",
     "test:types": "tsc -p test/tsconfig.json && tsc -p test/tsconfig.json --module ESNext --moduleResolution Bundler",
+    "test:integration": "node --test test/integration/*.test.js",
     "test:package": "node scripts/test-package.mjs",
     "check": "node --check orionis-realtime.js && npm test && npm run test:types && npm run test:package",
+    "check:release": "npm run check && npm run test:integration",
     "prepack": "npm run check"
   },
   "files": [
@@ -42,6 +44,7 @@
     "index.d.ts",
     "README.md",
     "README.es.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "license": "MIT",

@@ -25,3 +25,36 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm pack --dry-run
+
+  framework-integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      ORIONIS_FRAMEWORK_PATH: ${{ github.workspace }}/framework
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: realtime-client
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: orionis-framework/framework
+          ref: 1e905f4f103d47c61789d877eba472a5bd97681b # Orionis 1.7.0
+          path: framework
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: realtime-client/package-lock.json
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+      - run: uv sync --locked --no-default-groups --python 3.14
+        working-directory: framework
+      - run: npm ci
+        working-directory: realtime-client
+      - run: npm run test:integration
+        working-directory: realtime-client

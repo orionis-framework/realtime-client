@@ -4,7 +4,7 @@
  * MIT license; see the accompanying LICENSE file.
  */
 
-/** JSON values only: no undefined, bigint, Date, getters, cycles, or nonfinite numbers. */
+/** JSON values only: no undefined, bigint, Date, getters, cycles, nonfinite numbers, or lone surrogates. */
 export type JsonValue = null | boolean | number | string | JsonValue[] | JsonObject;
 export interface JsonObject {
   [key: string]: JsonValue;
@@ -143,7 +143,7 @@ export interface RealtimeStream extends AsyncIterableIterator<JsonValue> {
   /** Stops consumption and requests cancellation of the remote invocation. */
   return(value?: unknown): Promise<IteratorResult<JsonValue>>;
   throw(error?: unknown): Promise<IteratorResult<JsonValue>>;
-  /** The reason is retained locally as AbortError.cause, not sent to the server. */
+  /** Discards buffered items, including after completion. Reason is local AbortError.cause. */
   cancel(reason?: unknown): void;
 }
 

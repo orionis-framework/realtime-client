@@ -220,6 +220,89 @@ test("special JSON keys remain inert data", async context => {
     assert.equal({}.polluted, undefined);
 });
 
+test("unpaired Unicode surrogates are rejected before sending to the strict server decoder", async context => {
+    const { client, connect } = fixture(context);
+    const socket = await connect();
+    for (const text of ["\ud800", "\udc00", "before\ud800after", "\ud800\ud800"]) {
+        await assert.rejects(client.invoke("echo", [text]), TypeError);
+        await assert.rejects(client.invoke("echo", [{ [text]: true }]), TypeError);
+        await assert.rejects(client.invoke("echo", [], { kwargs: { [text]: true } }), TypeError);
+        await assert.rejects(client.invoke(text), TypeError);
+    }
+    assert.deepEqual(socket.sent, []);
+    assert.equal(client.state, "connected");
+    const text = "A\ud83d\ude80\u0000e\u0301";
+    const pending = client.invoke("echo", [text, { [text]: text }]);
+    assert.deepEqual(socket.sent[0].args, [text, { [text]: text }]);
+    socket.receive({ type: "completion", id: socket.sent[0].id, result: text });
+    assert.equal(await pending, text);
+});
+
+test("cancelling a remotely completed stream discards its unread items", async context => {
+    const { client, connect } = fixture(context);
+    const socket = await connect();
+    const stream = client.stream("updates");
+    const id = socket.sent[0].id;
+    socket.receive({ type: "stream_item", id, item: "unread" });
+    socket.receive({ type: "stream_complete", id });
+    stream.cancel("component removed");
+    await assert.rejects(stream.next(), error => {
+        assert.ok(error instanceof AbortError);
+        assert.equal(error.cause, "component removed");
+        return true;
+    });
+    assert.equal(socket.sent.length, 1, "A finished remote stream needs no cancellation frame");
+    assert.deepEqual(await stream.return(), { done: true, value: undefined });
+    assert.deepEqual(await stream.next(), { done: true, value: undefined });
+});
+
+test("throwing into a remotely completed stream discards its unread items", async context => {
+    const { client, connect } = fixture(context);
+    const socket = await connect();
+    const stream = client.stream("updates");
+    const id = socket.sent[0].id;
+    socket.receive({ type: "stream_item", id, item: "unread" });
+    socket.receive({ type: "stream_complete", id });
+    const failure = new Error("consumer stopped");
+    await assert.rejects(stream.throw(failure), error => error === failure);
+    await assert.rejects(stream.next(), error => error === failure);
+    assert.equal(socket.sent.length, 1);
+});
+
+test("stream admission and producer errors preserve server error codes", async context => {
+    const { client, connect } = fixture(context);
+    const socket = await connect();
+    for (const type of ["completion", "stream_complete"]) {
+        for (const code of ["method_not_found", "busy", "invalid_arguments", "unauthorized", "forbidden", "timeout", "cancelled", "internal_error"]) {
+            const stream = client.stream("updates");
+            const id = socket.sent.at(-1).id;
+            socket.receive({ type, id, error: { code, message: "Server operation rejected" } });
+            await assert.rejects(stream.next(), error => {
+                assert.ok(error instanceof RemoteError);
+                assert.equal(error.code, code);
+                return true;
+            });
+        }
+    }
+    assert.equal(client.state, "connected");
+});
+
+test("unexpected operation response shapes fail only the affected invocation", async context => {
+    const { client, connect } = fixture(context);
+    const socket = await connect();
+    const scalar = client.invoke("unexpectedStream");
+    const scalarId = socket.sent.at(-1).id;
+    socket.receive({ type: "stream_item", id: scalarId, item: 1 });
+    await assert.rejects(scalar, ProtocolError);
+    assert.deepEqual(socket.sent.at(-1), { type: "cancel", id: scalarId });
+    const stream = client.stream("unexpectedScalar");
+    const streamId = socket.sent.at(-1).id;
+    socket.receive({ type: "completion", id: streamId, result: true });
+    await assert.rejects(stream.next(), ProtocolError);
+    assert.deepEqual(socket.sent.at(-1), { type: "cancel", id: streamId });
+    assert.equal(client.state, "connected");
+});
+
 test("pending invocation budgets release slots after completion", async context => {
     const { client, connect } = fixture(context, { maxPendingInvocations: 1 });
     const socket = await connect();

@@ -100,6 +100,8 @@ Keep the client connected for an interactive page and dispose it when that compo
 
 Local `timeoutMs` is a total deadline in **milliseconds**, defaulting to `invocationTimeoutMs`; `0` disables it. Optional `serverTimeout` is sent as the protocol's `timeout` in **seconds** and must satisfy server policy. Omitting it leaves that policy in control. These are independent deadlines.
 
+The framework does not impose a default execution deadline on streams, but the client's local default still applies. For a long-lived feed, use `client.stream("updates", [], { timeoutMs: 0 })` and cancel it when no longer needed. Supplying `serverTimeout` sets a total server deadline, including streaming; it is not an inactivity timeout.
+
 Invalid inputs produce `TypeError`. An invocation rejects its promise; eager stream setup can throw immediately. Subscribe to `onError` for transport/protocol and callback errors; this observer does not replace catching individual operation failures.
 
 In a browser, relative URLs resolve against the current page. HTTP(S) URLs are normalized to WS(S). URL credentials and fragments are rejected. Connection and URL-factory failures reject `connect()` with `ConnectionError` and retain the original failure as its cause.
@@ -131,6 +133,8 @@ try {
 ```
 
 A stream is **eager**: creation registers/sends the invocation before the first `next()`. Consume it or cancel it. Use only one outstanding `next()`; concurrent reads are unsupported. A `break` in `for await` calls `return()` and cancels the remote invocation. Explicit `stream.cancel(reason)` also cancels; the reason remains local as the error cause.
+
+Cancelling, returning, or throwing into a stream discards unread buffered items even if the server has already completed it. No cancellation frame is sent for an invocation that has already ended.
 
 Stream buffers have item and byte limits. Slow consumers can receive `LimitError`; the client does not grow an unbounded result queue or request replay after reconnection.
 
@@ -222,6 +226,12 @@ Close details also depend on the server transport. Orionis's RSGI adapter does n
 
 Browser WebSocket cannot add arbitrary HTTP authentication headers. Subprotocols are not an authorization mechanism. Configure access in your application's server handshake and Hub operations.
 
+The Realtime protocol has no login, token-refresh, or session-expiry message. Orionis captures the handshake authentication context and forks it for each invocation. Application code must enforce any credential expiry or revocation policy; an expired credential does not itself guarantee a socket close. An RPC can fail with `RemoteError` codes `unauthorized` or `forbidden` while the transport remains connected. Refresh credentials through your application's authentication flow, then explicitly reconnect if a new handshake identity is needed. A URL factory can resolve fresh connection details on each attempt; never log credentials or embed long-lived secrets in URLs.
+
+### Groups and event subscriptions
+
+`on` registers a local event listener; its unsubscribe function removes that listener only. Orionis has no built-in `subscribe`, `join`, or `leave` wire message. Group membership belongs to the Hub's `onConnect` hook or application-defined `@remote` methods using `self.groups.join(...)` and `self.groups.leave(...)`. Invoke those methods only if your Hub exposes them. Register listeners before invoking a joining method so early events can be received. Membership is scoped to the Hub and connection, is removed on disconnect, and is not replayed by this client. The built-in manager is worker-local; multi-worker delivery requires the server deployment to account for that boundary.
+
 ## Errors and JSON boundaries
 
 Named exports: `RealtimeError`, `ConnectionError`, `ProtocolError`, `RemoteError`, `TimeoutError`, `AbortError`, and `LimitError`.
@@ -232,6 +242,8 @@ Named exports: `RealtimeError`, `ConnectionError`, `ProtocolError`, `RemoteError
 - Ordinary application-handler errors normalize to `callback_error`; existing `RealtimeError` codes are preserved. Error-observer failures are isolated.
 
 Only plain JSON data is supported. Cycles, getters, nonfinite numbers, `undefined`, `bigint`, `Date`, and other nonplain objects are rejected rather than silently coerced. Special JSON keys such as `__proto__` and `constructor` remain inert data. Incoming messages are bounded and validated; malformed protocol frames end the connection rather than being treated as successful results.
+
+Strings and object keys must contain well-formed Unicode. Lone UTF-16 surrogates are rejected locally with `TypeError`, because the server's JSON decoder rejects them. Valid surrogate pairs, including emoji, remain supported. Invalid callback results produce a failed callback completion without disconnecting unrelated operations.
 
 JSON numbers use JavaScript `Number`. Integer identifiers outside the safe range `±Number.MAX_SAFE_INTEGER` can lose precision during parsing; represent such identifiers as strings in your application protocol. `BigInt` is not serialized automatically.
 
@@ -250,6 +262,16 @@ The checks cover JavaScript syntax, client behavior, native WebSocket interopera
 
 Use `npm run test:coverage` for runtime coverage. CI runs the validation through `npm pack --dry-run` on Node.js 22 and 24, on Windows and Linux. Keep both README translations and `test/types.ts` in agreement with public API changes.
 
+### Real framework integration
+
+`npm run test:integration` starts a localhost server using the actual Orionis application, Hub runtime, routing, connection manager, and WebSocket adapters. It requires Python 3.14+, a framework checkout, and that checkout's installed dependencies. By default it uses the sibling `../framework` checkout and its `.venv` Python. Override `ORIONIS_FRAMEWORK_PATH` and `ORIONIS_PYTHON` for another installation. Missing prerequisites fail the command; integration tests are never silently skipped.
+
+```bash
+npm run check:release
+```
+
+This combines the package checks with real-server integration. Python and the framework are development requirements only; they are not distributed or required by JavaScript consumers. CI pins the reference framework revision so contract changes can be reviewed explicitly. There is no transpilation step or separate linter configuration: the production ESM source is syntax-checked, tested, packed, and installed directly.
+
 ## Publishing
 
 Use an npm account authorized to publish `@orionis-framework/realtime-client` in the `orionis-framework` organization. Direct publishing requires two-factor authentication or an npm-supported publishing credential; never commit credentials to this project.
@@ -261,7 +283,7 @@ npm publish --dry-run
 npm publish --access public
 ```
 
-The `prepack` hook runs all checks before packing or publishing. `--dry-run` does not publish. The current stable release is `1.0.0`; each later release needs a new, unused version. Name availability and account permissions are enforced by npm at publication time.
+Run `npm run check:release` against the reference framework before publishing. The `prepack` hook also runs the self-contained package checks before packing or publishing. `--dry-run` does not publish. See [CHANGELOG.md](./CHANGELOG.md) for release notes; each release needs a new, unused version. Name availability and account permissions are enforced by npm at publication time.
 
 ## License
 

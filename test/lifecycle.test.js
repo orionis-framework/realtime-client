@@ -148,6 +148,23 @@ test("invalid callback results return an error while unrelated calls remain acti
     assert.equal(await pending, true);
 });
 
+test("invalid Unicode callback results return a valid error without corrupting the connection", async context => {
+    const { client, connect } = fixture(context);
+    const failures = [];
+    client.onError(error => { failures.push(error); });
+    client.handle("invalidUnicode", () => "\ud800");
+    const socket = await connect();
+    socket.receive({ type: "invoke", id: "unicode", target: "invalidUnicode", args: [] });
+    await flush();
+    assert.deepEqual(socket.sent, [{
+        type: "completion", id: "unicode",
+        error: { code: "client_error", message: "Client method failed" },
+    }]);
+    assert.equal(failures.length, 1);
+    assert.ok(failures[0].cause instanceof TypeError);
+    assert.equal(client.state, "connected");
+});
+
 test("stop aborts an unfinished URL factory and ignores its late result", async context => {
     const address = deferred();
     let signal;

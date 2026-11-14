@@ -220,8 +220,10 @@ function jsonCopy(value, limits) {
             else if (code >= 0xd800 && code <= 0xdbff) {
                 const low = text.charCodeAt(index + 1);
                 if (low >= 0xdc00 && low <= 0xdfff) { charge(4); index++; }
-                else charge(6);
-            } else if (code >= 0xdc00 && code <= 0xdfff) charge(6);
+                else throw new TypeError("JSON strings must contain valid Unicode scalar values");
+            } else if (code >= 0xdc00 && code <= 0xdfff) {
+                throw new TypeError("JSON strings must contain valid Unicode scalar values");
+            }
             else charge(3);
         }
     };
@@ -579,7 +581,6 @@ export class RealtimeClient {
             errorTimer: null,
             awaitingPong: false,
             callbacks: new Map(),
-            callbackCount: 0,
         };
         this.#generation = context;
         context.connectTimer = setTimeout(() => {
@@ -838,11 +839,13 @@ export class RealtimeClient {
     }
 
     #cancel(operation, error, clean = false) {
-        if (clean) {
+        // A terminal frame may arrive before the consumer reads buffered items.
+        // Cancellation still discards that local work without sending a late cancel.
+        if (clean || (operation.ended && operation.buffer.length)) {
             operation.buffer.length = 0;
             operation.bufferBytes = 0;
             if (operation.ended) {
-                operation.error = null;
+                operation.error = clean ? null : error;
                 return;
             }
         }
@@ -1005,7 +1008,6 @@ export class RealtimeClient {
         // The race observes a handler's eventual rejection even after timeout.
         const record = { controller, cancel: error => canceled.reject(error), timer: null };
         context.callbacks.set(token, record);
-        context.callbackCount++;
         this.#activeCallbacks++;
         record.timer = setTimeout(() => {
             const error = new TimeoutError("Client callback timed out");
@@ -1023,7 +1025,6 @@ export class RealtimeClient {
             this.#activeCallbacks--;
             if (context.callbacks.get(token) === record) {
                 context.callbacks.delete(token);
-                context.callbackCount--;
             }
         };
         // Admission follows actual application work, not only the timeout
@@ -1119,7 +1120,6 @@ export class RealtimeClient {
                 record.cancel(error);
             }
             context.callbacks.clear();
-            context.callbackCount = 0;
             for (const entry of context.queue) entry.reject(error);
             context.queue.length = 0;
             context.queuedBytes = 0;
