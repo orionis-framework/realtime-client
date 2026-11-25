@@ -215,6 +215,19 @@ for (const interfaceName of ["asgi", "rsgi"]) {
             assert.deepEqual((await client.invoke("status")).active, []);
         });
 
+        await context.test("an HTTP 403 during the handshake exhausts the configured retries", async t => {
+            const attempts = [];
+            const denied = makeClient(t, ({ attempt }) => {
+                attempts.push(attempt);
+                return server.url.replace("/realtime", "/denied");
+            }, {
+                reconnect: { enabled: true, maxAttempts: 2, initialDelayMs: 0 },
+            });
+            await assert.rejects(denied.connect(), ConnectionError);
+            assert.deepEqual(attempts, [0, 1, 2]);
+            assert.equal(denied.state, "idle");
+        });
+
         await context.test("handshake rejection and voluntary shutdown settle pending work", async t => {
             const denied = makeClient(t, server.url.replace("/realtime", "/denied"));
             await assert.rejects(denied.connect(), ConnectionError);

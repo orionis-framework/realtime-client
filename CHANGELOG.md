@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2 - 2026-11-24
+
+- Run the Node.js 22 and 24 integration tests against Orionis 1.9.0 on Windows and Linux.
+- Clarify in both READMEs when a rejected WebSocket handshake can trigger reconnection. Cover the retry limit with an HTTP 403 from a real Orionis Hub.
+
 ## 1.0.1 - 2026-11-14
 
 ### Fixed

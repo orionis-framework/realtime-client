@@ -44,7 +44,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: orionis-framework/framework
-          ref: 1e905f4f103d47c61789d877eba472a5bd97681b # Orionis 1.7.0
+          ref: 931f5fe9622ff054fbd583f5128ec1de59015182 # Orionis 1.9.0
           path: framework
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
