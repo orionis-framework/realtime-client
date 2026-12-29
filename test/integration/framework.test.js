@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { access } from "node:fs/promises";
+import { request } from "node:http";
 import { createServer } from "node:net";
 import { delimiter, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,6 +13,8 @@ import { AbortError, ConnectionError, RealtimeClient, RemoteError } from "@orion
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const framework = resolve(process.env.ORIONIS_FRAMEWORK_PATH ?? join(root, "..", "framework"));
 const python = process.env.ORIONIS_PYTHON ?? join(framework, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+const serverCapacity = 16;
+const pageOrigin = "http://localhost:5173";
 
 async function eventually(check, description, timeoutMs = 5000) {
     const deadline = Date.now() + timeoutMs;
@@ -35,6 +39,9 @@ async function startServer(context, interfaceName) {
         cwd: root,
         env: {
             ...process.env,
+            ORIONIS_FRAMEWORK_PATH: framework,
+            CORS_ALLOW_ORIGINS: `list:['${pageOrigin}']`,
+            REALTIME_MAX_CONCURRENT_INVOCATIONS: String(serverCapacity),
             PYTHONPATH: [framework, process.env.PYTHONPATH].filter(Boolean).join(delimiter),
             PYTHONIOENCODING: "utf-8",
             PYTHONDONTWRITEBYTECODE: "1",
@@ -73,6 +80,36 @@ async function startServer(context, interfaceName) {
     return { url: `ws://127.0.0.1:${port}/realtime`, output: () => output };
 }
 
+// Native Node WebSocket omits Origin. Send a browser-style upgrade to verify
+// the server's origin policy and observe the HTTP status before the Hub starts.
+function upgradeStatus(url, origin) {
+    const endpoint = new URL(url);
+    endpoint.protocol = "http:";
+    return new Promise((resolve, reject) => {
+        const req = request(endpoint, {
+            agent: false,
+            signal: AbortSignal.timeout(3000),
+            headers: {
+                Connection: "Upgrade",
+                Upgrade: "websocket",
+                Origin: origin,
+                "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+                "Sec-WebSocket-Version": "13",
+            },
+        });
+        req.once("error", reject);
+        req.once("response", response => {
+            response.resume();
+            resolve(response.statusCode);
+        });
+        req.once("upgrade", (response, socket) => {
+            socket.destroy();
+            resolve(response.statusCode);
+        });
+        req.end();
+    });
+}
+
 function makeClient(context, url, options = {}) {
     const client = new RealtimeClient(url, {
         heartbeatIntervalMs: 0,
@@ -93,6 +130,13 @@ function remoteCode(code) {
 for (const interfaceName of ["asgi", "rsgi"]) {
     test(`real Orionis Framework ${interfaceName.toUpperCase()} integration`, { timeout: 45000 }, async context => {
         const server = await startServer(context, interfaceName);
+
+        await context.test("browser upgrades require a matching or explicitly trusted origin", async () => {
+            const sameOrigin = new URL(server.url).origin.replace("ws:", "http:");
+            assert.equal(await upgradeStatus(server.url, sameOrigin), 101);
+            assert.equal(await upgradeStatus(server.url, pageOrigin), 101);
+            assert.equal(await upgradeStatus(server.url, "http://127.0.0.1:5173"), 403);
+        });
 
         await context.test("ready handshake, heartbeat, concurrent RPC, Unicode, kwargs and errors", async t => {
             let pongs = 0;
@@ -134,6 +178,19 @@ for (const interfaceName of ["asgi", "rsgi"]) {
             assert.equal(await client.invoke("add", [20, 22]), 42);
             await eventually(() => pongs >= 2, "Real Orionis did not answer application heartbeat pings");
             assert.equal(client.state, "connected");
+        });
+
+        await context.test("application error codes are preserved and their private messages stay on the server", async t => {
+            const client = makeClient(t, server.url);
+            await client.connect();
+            // The 64-character limit applies to client completions decoded by Orionis.
+            await assert.rejects(client.invoke("fail", ["long_code"]), error => {
+                assert.ok(error instanceof RemoteError);
+                assert.equal(error.code, "x".repeat(65));
+                assert.equal(error.message, "Invocation failed");
+                return true;
+            });
+            assert.equal(await client.invoke("add", [20, 22]), 42);
         });
 
         await context.test("events, unsubscribe, bidirectional calls and sanitized callback errors", async t => {
@@ -184,6 +241,72 @@ for (const interfaceName of ["asgi", "rsgi"]) {
             await second.connect();
             assert.notEqual(second.connectionId, previousId);
             assert.deepEqual(await first.invoke("publish", ["room", "no replay"]), { sent: 1, failed: 0 });
+        });
+
+        await context.test("typed broadcasts distinguish reconnected recipients and reject forged caller identities", async t => {
+            const sender = makeClient(t, server.url);
+            const recipient = makeClient(t, server.url);
+            const notices = [];
+            recipient.on("direct", args => { notices.push(args); });
+            await Promise.all([sender.connect(), recipient.connect()]);
+            const stale = recipient.connectionId;
+            await recipient.stop();
+            await eventually(async () => (await sender.invoke("status")).disconnected.includes(stale), "Old recipient remained connected");
+            await recipient.connect();
+            const current = recipient.connectionId;
+            assert.notEqual(current, stale);
+            await assert.rejects(sender.invoke("direct", [[current]], { kwargs: { connection: current } }), remoteCode("invalid_arguments"));
+            await assert.rejects(sender.invoke("direct", [[current], false]), remoteCode("validation_error"));
+            for (const value of [null, 0, "Bogotá"]) {
+                assert.deepEqual(await sender.invoke("direct", [[stale, current, current], value]), { sent: 1, failed: 1 });
+            }
+            // A later RPC on this recipient is a delivery barrier for its earlier events.
+            await recipient.invoke("status");
+            assert.deepEqual(notices, [null, 0, "Bogotá"].map(value => [sender.connectionId, value]));
+        });
+
+        await context.test("slow readers receive buffered items before a stream's terminal error", async t => {
+            let ended = false;
+            const client = makeClient(t, server.url, {
+                webSocketFactory(url, protocols) {
+                    const socket = new WebSocket(url, protocols);
+                    socket.addEventListener("message", ({ data }) => {
+                        if (JSON.parse(data).type === "stream_complete") ended = true;
+                    });
+                    return socket;
+                },
+            });
+            await client.connect();
+            const stream = client.stream("partial");
+            await eventually(() => ended, "The failing generator never sent a terminal frame");
+            assert.deepEqual(await stream.next(), { value: 0, done: false });
+            assert.deepEqual(await stream.next(), { value: 1, done: false });
+            await assert.rejects(stream.next(), error => {
+                assert.ok(error instanceof RemoteError);
+                assert.equal(error.code, "feed_failed");
+                assert.equal(error.message, "Invocation failed");
+                return true;
+            });
+            assert.equal(await client.invoke("add", [20, 22]), 42);
+        });
+
+        await context.test("a saturated connection rejects new calls and streams without affecting another client", async t => {
+            const client = makeClient(t, server.url);
+            const observer = makeClient(t, server.url);
+            await Promise.all([client.connect(), observer.connect()]);
+            const markers = Array.from({ length: serverCapacity }, (_, i) => `busy-${i}`);
+            const streams = markers.map(marker => client.stream("watch", [marker], { timeoutMs: 0 }));
+            const first = await Promise.all(streams.map(stream => stream.next()));
+            assert.deepEqual(first.map(item => item.value), markers);
+            await assert.rejects(client.invoke("add", [20, 22]), remoteCode("busy"));
+            await assert.rejects(client.stream("updates", [1]).next(), remoteCode("busy"));
+            assert.equal(await observer.invoke("add", [20, 22]), 42);
+            await Promise.all(streams.map(stream => stream.return()));
+            await eventually(async () => {
+                const { finished } = await observer.invoke("status");
+                return markers.every(marker => finished.includes(marker));
+            }, "Cancellation did not release server producers");
+            assert.equal(await client.invoke("add", [20, 22]), 42);
         });
 
         await context.test("streams, admission errors, cancellation and server deadlines", async t => {

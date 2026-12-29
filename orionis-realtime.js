@@ -179,9 +179,10 @@ function optionsFor(input) {
 }
 
 function targetName(value) {
-    if (typeof value !== "string" || !value || value.startsWith("_") ||
-        [...value].length > 128) {
-        throw new TypeError("Target must be a public nonempty name of at most 128 characters");
+    // Hub aliases, event names and client callbacks use public Python identifiers.
+    if (typeof value !== "string" || value.length > 256 ||
+        !/^\p{XID_Start}\p{XID_Continue}{0,127}$/u.test(value)) {
+        throw new TypeError("Target must be a public identifier of at most 128 characters");
     }
     return value;
 }
@@ -200,11 +201,12 @@ function deferred() {
 
 // Copy from descriptors so input getters and toJSON hooks are never executed.
 // Define properties explicitly so "__proto__" remains ordinary JSON data.
-function jsonCopy(value, limits) {
+function jsonCopy(value, limits, countBytes = true) {
     const ancestors = new Set();
     let nodes = 0;
     let bytes = 0;
     const charge = amount => {
+        if (!countBytes) return;
         bytes += amount;
         if (bytes > limits.maxMessageBytes) throw new LimitError("JSON message byte budget exceeded");
     };
@@ -236,7 +238,7 @@ function jsonCopy(value, limits) {
         if (typeof item === "boolean") { charge(item ? 4 : 5); return item; }
         if (typeof item === "number") {
             if (!Number.isFinite(item)) throw new TypeError("JSON numbers must be finite");
-            charge(JSON.stringify(item).length);
+            if (countBytes) charge(JSON.stringify(item).length);
             return item;
         }
         if (typeof item !== "object") throw new TypeError("Only JSON data values are supported");
@@ -295,9 +297,17 @@ function exact(object, required, optional = []) {
 }
 
 function errorPayload(value) {
+    // Orionis bounds errors in client completions separately. Server RPCError
+    // codes are application-defined and already bounded by the incoming frame.
     return exact(value, ["code", "message"]) && typeof value.code === "string" &&
-        value.code.length > 0 && [...value.code].length <= 64 &&
-        typeof value.message === "string" && [...value.message].length <= 1024;
+        value.code.length > 0 && typeof value.message === "string";
+}
+
+function clearTransportTimers(context) {
+    for (const timer of ["connectTimer", "sendTimer", "heartbeatTimer", "pongTimer", "errorTimer"]) {
+        clearTimeout(context[timer]);
+        context[timer] = null;
+    }
 }
 
 function validateEnvelope(message) {
@@ -394,8 +404,12 @@ export class RealtimeClient {
         // connection decision until the old generation is fully detached.
         if (this.#retiring) return Promise.resolve().then(() => this.connect());
         if (this.#stopping) return this.#stopping.then(() => this.connect());
-        if (this.#state === "connected" && this.#generation?.ready &&
-            this.#current(this.#generation)) return Promise.resolve();
+        if (this.#state === "connected" && this.#generation?.ready && this.#current(this.#generation)) {
+            if (this.#generation.errorTimer !== null) {
+                return Promise.reject(new ConnectionError("Transport is closing", { code: "not_connected" }));
+            }
+            return Promise.resolve();
+        }
         if (this.#connecting) return this.#connecting.promise;
         this.#desired = true;
         this.#attempt = 0;
@@ -608,7 +622,7 @@ export class RealtimeClient {
             const url = new URL(candidate, globalThis.location?.href);
             if (url.protocol === "https:") url.protocol = "wss:";
             if (url.protocol === "http:") url.protocol = "ws:";
-            if (!["ws:", "wss:"].includes(url.protocol) || url.hash || url.username || url.password) {
+            if (!["ws:", "wss:"].includes(url.protocol) || url.href.includes("#") || url.username || url.password) {
                 throw new TypeError("Realtime URL must use ws/wss without credentials or a fragment");
             }
             const socket = this.#options.webSocketFactory(url.href, [...this.#options.protocols]);
@@ -628,7 +642,7 @@ export class RealtimeClient {
                 context.listeners.push([name, callback]);
             };
             listen("message", event => {
-                if (this.#current(context)) this.#receive(context, event.data);
+                if (this.#current(context) && context.errorTimer === null) this.#receive(context, event.data);
             });
             listen("close", event => {
                 const code = Number.isInteger(event.code) ? event.code : 1006;
@@ -639,6 +653,7 @@ export class RealtimeClient {
                 if (!this.#current(context) || context.errorTimer !== null) return;
                 // Native error normally precedes close. Preserve the close
                 // code's retry policy instead of treating every error as 1006.
+                clearTransportTimers(context);
                 context.errorTimer = setTimeout(() => {
                     this.#lost(context, new ConnectionError(
                         "WebSocket transport failed", { code: "connect_failed" },
@@ -666,7 +681,9 @@ export class RealtimeClient {
                 encoder.encode(data).byteLength > this.#options.maxMessageBytes) {
                 throw new LimitError("Incoming message exceeds maxMessageBytes");
             }
-            message = validateEnvelope(jsonCopy(JSON.parse(data), this.#options));
+            // Measure the actual frame once. Re-encoding a parsed number can
+            // expand Orionis's compact decimal notation (e.g. 1e-6).
+            message = validateEnvelope(jsonCopy(JSON.parse(data), this.#options, false));
             if (!context.ready) {
                 if (message.type !== "ready") throw new ProtocolError("Expected ready before other messages");
                 context.ready = true;
@@ -713,7 +730,7 @@ export class RealtimeClient {
             return;
         }
         const operation = this.#operations.get(message.id);
-        if (!operation || operation.context !== context) return;
+        if (!operation?.sent || operation.context !== context) return;
         if (message.type === "completion") {
             if (own(message, "error")) {
                 this.#settle(operation, new RemoteError(message.error.code, message.error.message));
@@ -825,7 +842,9 @@ export class RealtimeClient {
             if (error) operation.result.reject(error);
             else operation.result.resolve(value);
         } else {
-            if (error) {
+            // A producer may fail after yielding valid items. Let next() drain
+            // those items in order before reporting a remote terminal error.
+            if (error && !(error instanceof RemoteError)) {
                 operation.buffer.length = 0;
                 operation.bufferBytes = 0;
             }
@@ -841,7 +860,7 @@ export class RealtimeClient {
     #cancel(operation, error, clean = false) {
         // A terminal frame may arrive before the consumer reads buffered items.
         // Cancellation still discards that local work without sending a late cancel.
-        if (clean || (operation.ended && operation.buffer.length)) {
+        if (clean || operation.buffer.length) {
             operation.buffer.length = 0;
             operation.bufferBytes = 0;
             if (operation.ended) {
@@ -951,7 +970,7 @@ export class RealtimeClient {
     }
 
     #control(context, envelope, onSent = null) {
-        if (!this.#current(context)) return;
+        if (!this.#current(context) || context.errorTimer !== null) return;
         try {
             this.#enqueue(context, this.#encode(envelope), null, true, onSent).catch(error => {
                 if (this.#current(context)) this.#lost(context, asError(error));
@@ -1033,7 +1052,7 @@ export class RealtimeClient {
         const run = async () => {
             try {
                 const result = await Promise.race([produced, canceled.promise]);
-                if (rpc && this.#current(context) && !controller.signal.aborted) {
+                if (rpc && this.#current(context) && context.errorTimer === null && !controller.signal.aborted) {
                     // Encoding belongs to the application callback's error
                     // boundary: invalid results must not drop unrelated calls.
                     const encoded = this.#encode({
@@ -1103,10 +1122,7 @@ export class RealtimeClient {
             if (this.#generation === context) this.#generation = null;
             this.#connectionId = null;
             context.controller.abort(error);
-            for (const timer of ["connectTimer", "sendTimer", "heartbeatTimer", "pongTimer", "errorTimer"]) {
-                clearTimeout(context[timer]);
-                context[timer] = null;
-            }
+            clearTransportTimers(context);
             for (const [name, listener] of context.listeners) {
                 try { context.socket?.removeEventListener(name, listener); } catch {}
             }

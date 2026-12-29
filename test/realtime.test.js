@@ -337,6 +337,54 @@ test("malformed protocol data closes with 4002 and rejects pending calls", async
     assert.equal(client.state, "idle");
 });
 
+test("public targets follow Orionis identifiers and count Unicode code points", async context => {
+    const { client, connect } = fixture(context);
+    const socket = await connect();
+    for (const name of ["", "_hidden", "chat.post", "new-item", "1start", "a b", "🔥", "a".repeat(129)]) {
+        await assert.rejects(client.invoke(name), TypeError);
+        assert.throws(() => client.stream(name), TypeError);
+        assert.throws(() => client.on(name, () => {}), TypeError);
+        assert.throws(() => client.handle(name, () => {}), TypeError);
+    }
+    assert.equal(socket.sent.length, 0);
+    for (const name of ["café", "本日の値_2", "e\u0301cho", "\u{10400}".repeat(128)]) {
+        const call = client.invoke(name);
+        const { id, target } = socket.sent.at(-1);
+        assert.equal(target, name);
+        socket.receive({ type: "completion", id, result: true });
+        assert.equal(await call, true);
+    }
+});
+
+test("incoming limits measure msgspec wire bytes without expanding decimal exponents", async context => {
+    const { client, connect } = fixture(context, { maxMessageBytes: 70 });
+    const socket = await connect();
+    const pending = client.invoke("sum");
+    const reply = '{"type":"completion","id":"' + socket.sent[0].id + '","result":[1e-6,1e-6,1e-6,1e-6]}';
+    assert.ok(Buffer.byteLength(reply) <= 70);
+    assert.ok(Buffer.byteLength(JSON.stringify(JSON.parse(reply))) > 70);
+    socket.receive(reply);
+    assert.deepEqual(await pending, [1e-6, 1e-6, 1e-6, 1e-6]);
+    await assert.rejects(client.invoke("sum", [[1e-6, 1e-6, 1e-6, 1e-6]]), LimitError);
+    assert.equal(socket.sent.length, 1);
+    assert.equal(client.state, "connected");
+});
+
+test("application error codes from the server stay local to their invocation", async context => {
+    const { client, connect } = fixture(context);
+    const socket = await connect();
+    const code = "E".repeat(65);
+    const failed = client.invoke("fail");
+    const other = client.invoke("echo");
+    socket.receive({
+        type: "completion", id: socket.sent[0].id, error: { code, message: "Invocation failed" },
+    });
+    await assert.rejects(failed, error => error instanceof RemoteError && error.code === code);
+    socket.receive({ type: "completion", id: socket.sent[1].id, result: "ok" });
+    assert.equal(await other, "ok");
+    assert.equal(client.state, "connected");
+});
+
 test("incoming frame byte limits are enforced", async context => {
     const { client, connect } = fixture(context, { maxMessageBytes: 128 });
     const errors = [];
@@ -373,13 +421,15 @@ test("handshake timeout applies after the socket opens", async context => {
 });
 
 test("invalid URLs fail before transport creation and retain their cause", async context => {
-    const { client, sockets } = fixture(context, {}, "wss://user:password@example.com/hub");
-    await assert.rejects(client.connect(), error => {
-        assert.equal(error.code, "connect_failed");
-        assert.ok(error.cause instanceof TypeError);
-        return true;
-    });
-    assert.equal(sockets.length, 0);
+    for (const url of ["wss://user:password@example.com/hub", "ws://example.com/#", "https://example.com/#part"]) {
+        const { client, sockets } = fixture(context, {}, url);
+        await assert.rejects(client.connect(), error => {
+            assert.equal(error.code, "connect_failed");
+            assert.ok(error.cause instanceof TypeError);
+            return true;
+        });
+        assert.equal(sockets.length, 0);
+    }
 });
 
 test("reconnection restores transport without replaying failed operations", async context => {

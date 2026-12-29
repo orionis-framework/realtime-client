@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setImmediate as flush } from "node:timers/promises";
 import { test } from "node:test";
-import { LimitError, TimeoutError } from "@orionis-framework/realtime-client";
+import { ConnectionError, LimitError, RemoteError, TimeoutError } from "@orionis-framework/realtime-client";
 import { deferred, FakeWebSocket, fixture, waitFor } from "./helpers/fake-websocket.js";
 
 test("backpressure queues calls and resumes sending when the transport drains", async context => {
@@ -14,6 +14,41 @@ test("backpressure queues calls and resumes sending when the transport drains", 
     await waitFor(() => socket.sent.length === 1);
     socket.receive({ type: "completion", id: socket.sent[0].id, result: "delivered" });
     assert.equal(await pending, "delivered");
+});
+
+test("a completion received before a queued call is sent cannot settle it", async context => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const { client, connect } = fixture(context, { maxBufferedAmount: 0 });
+    const socket = await connect();
+    socket.bufferedAmount = 1;
+    const pending = client.invoke("queued");
+    // Even an exact match for the first invocation ID must wait for dispatch.
+    const id = "c1-1";
+    socket.receive({ type: "completion", id, result: "premature" });
+    socket.bufferedAmount = 0;
+    context.mock.timers.tick(20);
+    assert.equal(socket.sent.length, 1);
+    assert.equal(socket.sent[0].id, id);
+    socket.receive({ type: "completion", id, result: "delivered" });
+    assert.equal(await pending, "delivered");
+});
+
+test("a slow stream consumer receives buffered items before a producer error", async context => {
+    const { client, connect } = fixture(context, { maxPendingInvocations: 1 });
+    const socket = await connect();
+    const stream = client.stream("updates");
+    const id = socket.sent[0].id;
+    socket.receive({ type: "stream_item", id, item: 0 });
+    socket.receive({ type: "stream_item", id, item: 1 });
+    socket.receive({ type: "stream_complete", id, error: { code: "internal_error", message: "Failed" } });
+    const pending = client.invoke("next");
+    socket.receive({ type: "completion", id: socket.sent[1].id, result: true });
+    assert.equal(await pending, true);
+    assert.deepEqual(await stream.next(), { value: 0, done: false });
+    assert.deepEqual(await stream.next(), { value: 1, done: false });
+    await assert.rejects(stream.next(), error => error instanceof RemoteError && error.code === "internal_error");
+    assert.equal(socket.sent.length, 2);
+    assert.equal(client.state, "connected");
 });
 
 test("an exhausted outgoing queue rejects only the new operation", async context => {
@@ -212,11 +247,84 @@ test("transport error followed by policy closure preserves the no-retry policy",
     });
     const socket = await connect();
     socket.fail();
+    await assert.rejects(client.connect(), { code: "not_connected" });
     await assert.rejects(client.invoke("closing"), { code: "not_connected" });
     socket.close(4001);
     await flush();
     assert.equal(client.state, "idle");
     assert.equal(sockets.length, 1);
+});
+
+test("a pending policy close takes precedence over the handshake timer", async context => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const { client, nextSocket, sockets } = fixture(context, {
+        connectTimeoutMs: 20, closeTimeoutMs: 100,
+        reconnect: { enabled: true, initialDelayMs: 0, maxDelayMs: 1 },
+    });
+    const pending = client.connect().catch(error => error);
+    const socket = await nextSocket();
+    socket.fail();
+    context.mock.timers.tick(40);
+    socket.close(1008);
+    await flush();
+    assert.equal(client.state, "idle");
+    assert.equal(sockets.length, 1);
+    assert.ok((await pending) instanceof ConnectionError);
+});
+
+test("a pending policy close takes precedence over heartbeat and send deadlines", async context => {
+    context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const { client, connect, sockets } = fixture(context, {
+        heartbeatIntervalMs: 10, heartbeatTimeoutMs: 20, closeTimeoutMs: 100,
+        maxBufferedAmount: 0, sendTimeoutMs: 10,
+        reconnect: { enabled: true, initialDelayMs: 0, maxDelayMs: 1 },
+    });
+    const socket = await connect();
+    context.mock.timers.tick(10);
+    assert.deepEqual(socket.sent, [{ type: "ping" }]);
+    socket.bufferedAmount = 1;
+    const pending = client.invoke("queued").catch(error => error);
+    socket.fail();
+    context.mock.timers.tick(40);
+    socket.close(1008);
+    await flush();
+    assert.equal(client.state, "idle");
+    assert.equal(sockets.length, 1);
+    assert.ok((await pending) instanceof ConnectionError);
+});
+
+test("an errored transport cannot become ready or dispatch late callbacks", async context => {
+    const { client, nextSocket } = fixture(context);
+    const pending = client.connect().catch(error => error);
+    const socket = await nextSocket();
+    let calls = 0;
+    client.handle("confirm", () => { calls++; });
+    socket.open();
+    socket.fail();
+    socket.receive({ type: "ready", version: 1, connection_id: "obsolete" });
+    socket.receive({ type: "invoke", target: "confirm", id: "server-1", args: [] });
+    await flush();
+    socket.close(1008);
+    assert.equal(calls, 0);
+    assert.ok((await pending) instanceof ConnectionError);
+});
+
+test("a transport error without a close event still triggers bounded recovery", async context => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const { client, connect, sockets } = fixture(context, {
+        closeTimeoutMs: 100,
+        reconnect: { enabled: true, initialDelayMs: 5, maxDelayMs: 5, jitter: 0 },
+    });
+    const socket = await connect();
+    socket.fail();
+    context.mock.timers.tick(99);
+    assert.deepEqual(socket.closures, []);
+    context.mock.timers.tick(1);
+    assert.equal(client.state, "reconnecting");
+    context.mock.timers.tick(5);
+    await flush();
+    assert.equal(sockets.length, 2);
+    assert.equal(socket.closures.length, 1);
 });
 
 test("retired socket messages cannot complete operations on a new connection", async context => {

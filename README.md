@@ -2,7 +2,9 @@
 
 A dependency-free ESM client for **Orionis Realtime v1 over JSON WebSocket**. It manages the ready handshake, correlated calls, server events and callbacks, asynchronous streams, cancellation, bounded buffers, heartbeat, and transport reconnection.
 
-This client connects to `Route.hub(..., protocol="json")` endpoints. It does not implement raw WebSocket application protocols, SSE, MessagePack, or SignalR compatibility.
+This client connects to `Route.hub(..., protocol="json")` endpoints. The Hub route selects the codec. Use a JSON Hub for this client. Other protocols such as MessagePack, SSE and SignalR are outside its scope.
+
+Tested with [Orionis Framework 1.24.0](https://github.com/orionis-framework/framework/tree/v1.24.0/orionis/realtime) on Granian ASGI and RSGI. The npm package follows its own version sequence.
 
 [Documentación en español](./README.es.md) · [Framework guides](https://docs.orionis-framework.com/en/realtime)
 
@@ -29,6 +31,16 @@ The browser examples below place both JavaScript modules in the same directory:
 ```javascript
 import { RealtimeClient } from "./orionis-realtime.js";
 ```
+
+### Browser origins
+
+Orionis accepts a browser connection from the same origin by default. If the page and Hub use different ports or hosts, add the **page's HTTP(S) origin** to the Orionis application's `.env`. For a page served by Vite at `http://localhost:5173` and a Hub at `ws://localhost:8000/realtime`, use
+
+```dotenv
+CORS_ALLOW_ORIGINS="list:['http://localhost:5173']"
+```
+
+Keep the application's other trusted origins and restart Orionis. Use the exact scheme, hostname and port, without a path. `localhost` and `127.0.0.1` are distinct hosts. The server checks the WebSocket upgrade before invoking the Hub. A Node.js connection without an `Origin` header can succeed even when a browser is rejected with HTTP 403.
 
 ## Quick start with the documented chat
 
@@ -96,7 +108,7 @@ Keep the client connected for an interactive page and dispose it when that compo
 | `onState(handler)` | Receives `{ state, previous, attempt }`; returns unsubscribe. |
 | `onError(handler)` | Observes normalized `RealtimeError` instances; returns unsubscribe. |
 
-`invoke` and `stream` accept positional `args` as an array and options `{ kwargs, timeoutMs, serverTimeout, signal }`. `kwargs` is a JSON object. Targets must be nonempty, at most 128 Unicode code points, and must not start with `_`; they must also match a method or event provided by your Hub.
+`invoke` and `stream` take positional `args` and options `{ kwargs, timeoutMs, serverTimeout, signal }`. `kwargs` is a JSON object. Use public Python identifiers of up to 128 Unicode code points for `invoke`, `stream`, `on` and `handle`. Names such as `café` and `new_message` work. Leading underscores, dots, spaces and hyphens are rejected locally. Use the exact target or alias exposed by your Hub.
 
 Local `timeoutMs` is a total deadline in **milliseconds**, defaulting to `invocationTimeoutMs`; `0` disables it. Optional `serverTimeout` is sent as the protocol's `timeout` in **seconds** and must satisfy server policy. Omitting it leaves that policy in control. These are independent deadlines.
 
@@ -134,7 +146,7 @@ try {
 
 A stream is **eager**: creation registers/sends the invocation before the first `next()`. Consume it or cancel it. Use only one outstanding `next()`; concurrent reads are unsupported. A `break` in `for await` calls `return()` and cancels the remote invocation. Explicit `stream.cancel(reason)` also cancels; the reason remains local as the error cause.
 
-Cancelling, returning, or throwing into a stream discards unread buffered items even if the server has already completed it. No cancellation frame is sent for an invocation that has already ended.
+If a producer fails after yielding items, the iterator delivers the buffered items in order and then rejects with `RemoteError`. Cancelling a stream, calling `return()` or throwing into it discards unread items, even after server completion. No late cancellation is sent to the server.
 
 Stream buffers have item and byte limits. Slow consumers can receive `LimitError`; the client does not grow an unbounded result queue or request replay after reconnection.
 
@@ -218,7 +230,9 @@ URL factories also have a fixed budget of 32 actually unfinished callbacks per c
 
 Numeric budgets and millisecond deadlines are safe positive integers, except `invocationTimeoutMs`, `heartbeatIntervalMs`, and `maxBufferedAmount`, which allow zero. Timer delays cannot exceed `2147483647` milliseconds. Reconnect attempts and initial delay allow zero, `factor` is at least `1`, and `jitter` ranges from `0` to `1`; maximum delay must be at least the initial delay. Subprotocols are limited to 64 unique valid WebSocket tokens. Invocations accept at most 64 positional and 64 named arguments. Unknown option names are rejected.
 
-Reconnection restores the **transport only**. Pending calls/streams fail on disconnection. There is no offline invocation queue, automatic resend, room-membership replay, or event history. The new server connection runs the Hub's connection lifecycle again; restore application state explicitly when needed.
+Reconnection restores the **transport only**. Pending calls and streams fail on disconnect. The new connection runs the Hub lifecycle again. Restore application state explicitly. The client never replays invocations or group membership.
+
+After a WebSocket error the client waits up to `closeTimeoutMs` for a close code to determine the retry policy. It ignores late messages and suspends transport timers during this interval. New operations on the failed connection reject with `not_connected`.
 
 For a WebSocket close event, the client retries codes `1001`, `1006`, `1011`, `1012`, `1013`, and `1014` when reconnection is enabled. An observed policy close (`1008`), normal close (`1000`), or private close code (`4xxx`) leaves the client idle. If a Hub rejects the HTTP upgrade with `403`, the browser can report `1006` and hide the HTTP status. The client then retries as it would for another abnormal closure. A malformed protocol message ends the connection with `4002`. `stop()` and `dispose()` also stop reconnection.
 
@@ -238,14 +252,16 @@ The Realtime protocol has no login, token-refresh, or session-expiry message. Or
 
 Named exports: `RealtimeError`, `ConnectionError`, `ProtocolError`, `RemoteError`, `TimeoutError`, `AbortError`, and `LimitError`.
 
-- `RemoteError` preserves the remote `code` and `message`.
+- `RemoteError` preserves the public `code` and `message`. Orionis can return application codes longer than 64 characters. The 64-character limit applies to client callback errors sent to the server.
 - Local operation timeout, abort, protocol, and resource-limit codes are `timeout`, `aborted`, `protocol_error`, and `limit_exceeded`. A send queue deadline uses `send_timeout`; concurrent stream reads use `concurrent_next`.
 - Connection errors include `connection_lost`, `not_connected`, `connect_failed`, `connect_timeout`, `heartbeat_timeout`, `send_failed`, `stopped`, and `disposed`.
 - Ordinary application-handler errors normalize to `callback_error`; existing `RealtimeError` codes are preserved. Error-observer failures are isolated.
 
 Only plain JSON data is supported. Cycles, getters, nonfinite numbers, `undefined`, `bigint`, `Date`, and other nonplain objects are rejected rather than silently coerced. Special JSON keys such as `__proto__` and `constructor` remain inert data. Incoming messages are bounded and validated; malformed protocol frames end the connection rather than being treated as successful results.
 
-Strings and object keys must contain well-formed Unicode. Lone UTF-16 surrogates are rejected locally with `TypeError`, because the server's JSON decoder rejects them. Valid surrogate pairs, including emoji, remain supported. Invalid callback results produce a failed callback completion without disconnecting unrelated operations.
+`maxMessageBytes` measures each original UTF-8 frame. The default of 1 MiB matches `REALTIME_MAX_MESSAGE_SIZE`. The client's 128 pending calls and the server's 16 concurrent invocations per connection are independent defaults. Account for `busy` when scheduling concurrent work.
+
+Strings and object keys must contain well-formed Unicode. Lone UTF-16 surrogates are rejected locally with `TypeError`. Valid surrogate pairs, including emoji, remain supported. Invalid callback results produce an error completion without disconnecting unrelated calls.
 
 JSON numbers use JavaScript `Number`. Integer identifiers outside the safe range `±Number.MAX_SAFE_INTEGER` can lose precision during parsing; represent such identifiers as strings in your application protocol. `BigInt` is not serialized automatically.
 
@@ -266,26 +282,26 @@ Use `npm run test:coverage` for runtime coverage. CI runs the validation through
 
 ### Real framework integration
 
-`npm run test:integration` starts a localhost server using the actual Orionis application, Hub runtime, routing, connection manager, and WebSocket adapters. It requires Python 3.14+, a framework checkout, and that checkout's installed dependencies. By default it uses the sibling `../framework` checkout and its `.venv` Python. Override `ORIONIS_FRAMEWORK_PATH` and `ORIONIS_PYTHON` for another installation. Missing prerequisites fail the command; integration tests are never silently skipped.
+`npm run test:integration` starts local Orionis servers with real Hub operations and WebSocket transports. It uses Python 3.14+ from `../framework/.venv` by default. Set `ORIONIS_FRAMEWORK_PATH` to the checkout or `site-packages` directory containing `orionis`, and `ORIONIS_PYTHON` to the interpreter path to choose a different installation. The worker checks the runtime path. Set `ORIONIS_FRAMEWORK_VERSION` to require an exact version. Missing prerequisites or mismatches fail the suite.
 
 ```bash
 npm run check:release
 ```
 
-This combines the package checks with real-server integration. Python and the framework are development requirements only; they are not distributed or required by JavaScript consumers. CI pins the reference framework revision so contract changes can be reviewed explicitly. There is no transpilation step or separate linter configuration: the production ESM source is syntax-checked, tested, packed, and installed directly.
+This checks the npm archive and runs server integration tests. CI exercises the pinned framework source on Node.js 22 and 24 and repeats the integration tests against the published PyPI wheel on Node.js 24. Python and Orionis are only needed for integration tests.
 
 ## Publishing
 
-Use an npm account authorized to publish `@orionis-framework/realtime-client` in the `orionis-framework` organization. Direct publishing requires two-factor authentication or an npm-supported publishing credential; never commit credentials to this project.
+GitHub Actions validates each push. Publication to npm is manual. Download the verified archive from the matching GitHub release draft or run `npm pack` after `npm run check:release` passes. Check its version and checksum before publishing with an authorized organization account.
 
 ```bash
 npm login --registry=https://registry.npmjs.org/
 npm whoami --registry=https://registry.npmjs.org/
-npm publish --dry-run
-npm publish --access public
+npm publish ./orionis-framework-realtime-client-1.0.3.tgz --dry-run
+npm publish ./orionis-framework-realtime-client-1.0.3.tgz --access public
 ```
 
-Run `npm run check:release` against the reference framework before publishing. The `prepack` hook also runs the self-contained package checks before packing or publishing. `--dry-run` does not publish. See [CHANGELOG.md](./CHANGELOG.md) for release notes; each release needs a new, unused version. Name availability and account permissions are enforced by npm at publication time.
+The `prepack` hook runs the local checks when building the archive. Publishing the same tarball preserves its tested contents. Only the last command uploads it to npm. Verify the published package before making the GitHub release public. See [CHANGELOG.md](./CHANGELOG.md) for release notes.
 
 ## License
 

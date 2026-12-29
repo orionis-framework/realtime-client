@@ -36,6 +36,7 @@ jobs:
     timeout-minutes: 20
     env:
       ORIONIS_FRAMEWORK_PATH: ${{ github.workspace }}/framework
+      ORIONIS_FRAMEWORK_VERSION: "1.24.0"
       PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -44,7 +45,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: orionis-framework/framework
-          ref: 931f5fe9622ff054fbd583f5128ec1de59015182 # Orionis 1.9.0
+          ref: 7278102f6254a80663a30339500769eea4ecbefc # Orionis 1.24.0
           path: framework
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
@@ -56,5 +57,19 @@ jobs:
         working-directory: framework
       - run: npm ci
         working-directory: realtime-client
-      - run: npm run test:integration
+      - name: Test the pinned framework checkout
+        run: npm run test:integration
         working-directory: realtime-client
+      - name: Stage the published wheel for the locked Python environment
+        if: matrix.node == 24
+        working-directory: framework
+        run: >-
+          uv pip install --python 3.14 --only-binary :all: --no-deps
+          --target ../wheel orionis==${{ env.ORIONIS_FRAMEWORK_VERSION }}
+      - name: Test the PyPI distribution
+        if: matrix.node == 24
+        working-directory: realtime-client
+        env:
+          ORIONIS_FRAMEWORK_PATH: ${{ github.workspace }}/wheel
+          ORIONIS_PYTHON: ${{ github.workspace }}/framework/.venv/${{ runner.os == 'Windows' && 'Scripts/python.exe' || 'bin/python' }}
+        run: npm run test:integration

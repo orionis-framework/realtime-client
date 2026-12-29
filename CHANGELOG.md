@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.3
+
+### Orionis Framework 1.24.0
+
+- Verify the JSON v1 contract with both the [framework source](https://github.com/orionis-framework/framework/tree/v1.24.0/orionis/realtime) and the published PyPI wheel. Exercise Granian ASGI and RSGI, typed arguments, broadcast recipients, capacity limits, cancellation and reconnection.
+- Document the browser origin policy and check same-origin, explicitly allowed and rejected WebSocket upgrades.
+- Deliver buffered stream items before reporting a producer's terminal error. Local cancellation still discards unread items.
+- Respect the WebSocket close code after a transport error. Ignore late frames and responses to invocations that have not been sent.
+- Measure incoming UTF-8 bytes before parsing, preserve application-defined server error codes and reject WebSocket URLs with empty fragments.
+- Validate Hub aliases, event names and client methods as public Python identifiers up to 128 Unicode code points. Invalid names now fail locally with `TypeError`. Use the exact name registered by the Hub.
+
+The public API, JSON protocol version and zero runtime dependencies are unchanged.
+
 ## 1.0.2 - 2026-11-24
 
 - Run the Node.js 22 and 24 integration tests against Orionis 1.9.0 on Windows and Linux.

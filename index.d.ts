@@ -94,7 +94,7 @@ export interface RealtimeClientOptions {
    * Timed-out handlers retain their slot until their actual promise settles.
    */
   maxConcurrentHandlers?: number;
-  /** Default 1048576 bytes. */
+  /** Maximum UTF-8 bytes per WebSocket message. Default 1048576. */
   maxMessageBytes?: number;
   /** Default 2097152 bytes. */
   maxQueuedBytes?: number;
@@ -139,6 +139,7 @@ export interface RealtimeStateChange {
 
 /** Single-consumer iterator; only one pending next() is supported. */
 export interface RealtimeStream extends AsyncIterableIterator<JsonValue> {
+  /** Deliver buffered items in order before reporting a remote producer error. */
   next(): Promise<IteratorResult<JsonValue>>;
   /** Stops consumption and requests cancellation of the remote invocation. */
   return(value?: unknown): Promise<IteratorResult<JsonValue>>;
@@ -181,12 +182,13 @@ export class LimitError extends RealtimeError {
   constructor(message?: string, options?: RealtimeErrorOptions);
 }
 
+/** Use public Python identifiers of at most 128 code points for all targets. */
 export class RealtimeClient {
   constructor(url: RealtimeUrl, options?: RealtimeClientOptions);
   readonly state: RealtimeState;
   /** null unless state is connected. */
   readonly connectionId: string | null;
-  /** Idempotent; resolves only after the v1 ready message. */
+  /** Resolve on v1 ready. Reject with not_connected while a failed socket awaits close. */
   connect(): Promise<void>;
   /** Restartable shutdown. Call connect() again to start a new connection. */
   stop(): Promise<void>;
