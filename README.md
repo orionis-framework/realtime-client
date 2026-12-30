@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/orionis-framework/realtime-client/releases"><img src="https://img.shields.io/github/package-json/v/orionis-framework/realtime-client?label=Client&amp;style=flat-square&amp;labelColor=152746&amp;color=007b91" alt="Client version" /></a>
+  <a href="https://www.npmjs.com/package/@orionis-framework/realtime-client"><img src="https://img.shields.io/github/package-json/v/orionis-framework/realtime-client?label=Client&amp;style=flat-square&amp;labelColor=152746&amp;color=007b91" alt="Client version" /></a>
   <a href="#typescript"><img src="https://img.shields.io/badge/TypeScript-TS%20%2F%20TSX-26659a?style=flat-square&amp;labelColor=152746&amp;logo=typescript&amp;logoColor=white" alt="TypeScript declarations included" /></a>
   <a href="https://github.com/orionis-framework/realtime-client/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/orionis-framework/realtime-client/ci.yml?branch=master&amp;label=Tests&amp;style=flat-square&amp;labelColor=152746" alt="Test suite on master" /></a>
   <a href="https://github.com/orionis-framework/realtime-client/blob/master/LICENSE"><img src="https://img.shields.io/badge/License-MIT-ffce54?style=flat-square&amp;labelColor=152746" alt="MIT license" /></a>
@@ -29,13 +29,14 @@
 
 Use a modern browser or Node.js 22+ with native `WebSocket`, `AbortController` and `TextEncoder`. The client ships as an ES module with built-in types and zero runtime dependencies.
 
-Download the [1.1.0 package](https://github.com/orionis-framework/realtime-client/releases/download/v1.1.0/orionis-framework-realtime-client-1.1.0.tgz) to your project directory and verify its SHA-256 digest against [SHA256SUMS.txt](https://github.com/orionis-framework/realtime-client/releases/download/v1.1.0/SHA256SUMS.txt). Install the downloaded file from that directory.
+Install the client from npm in the directory containing your frontend’s `package.json`. JavaScript and TypeScript use the same package.
 
 ```bash
-npm install ./orionis-framework-realtime-client-1.1.0.tgz
+npm install @orionis-framework/realtime-client@1.1.0
+npm ls @orionis-framework/realtime-client
 ```
 
-Keep the archive at the same relative path for future installs, including CI. This works with [npm 12's default settings](https://docs.npmjs.com/cli/v12/using-npm/config/#allow-remote). Installing by package name alone currently selects an older version from the registry.
+Check that `npm ls` reports `@orionis-framework/realtime-client@1.1.0`. Commit `package.json` and `package-lock.json` together so `npm ci` installs the same version.
 
 Connect to an Orionis JSON Hub registered with `Route.hub(..., protocol="json")`. The client speaks **Realtime v1** and is tested against [Orionis Framework 1.24.0](https://github.com/orionis-framework/framework/tree/v1.24.0/orionis/realtime) on Granian ASGI and RSGI.
 
