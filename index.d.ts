@@ -125,11 +125,12 @@ export interface RealtimeHandlerContext {
   readonly connectionId: string;
 }
 
-export type RealtimeEventHandler = (args: JsonValue[]) => void | Promise<void>;
-export type RealtimeMethodHandler = (
-  args: JsonValue[],
+export type RealtimeEventHandler<Args extends readonly unknown[] = JsonValue[]> =
+  (args: Args) => void | Promise<void>;
+export type RealtimeMethodHandler<Args extends readonly unknown[] = JsonValue[], Result = JsonValue | void> = (
+  args: Args,
   context: RealtimeHandlerContext,
-) => JsonValue | void | Promise<JsonValue | void>;
+) => Result | Promise<Result>;
 
 export interface RealtimeStateChange {
   readonly state: RealtimeState;
@@ -138,12 +139,12 @@ export interface RealtimeStateChange {
 }
 
 /** Single-consumer iterator; only one pending next() is supported. */
-export interface RealtimeStream extends AsyncIterableIterator<JsonValue> {
+export interface RealtimeStream<Item = JsonValue> extends AsyncIterableIterator<Item> {
   /** Deliver buffered items in order before reporting a remote producer error. */
-  next(): Promise<IteratorResult<JsonValue>>;
+  next(): Promise<IteratorResult<Item>>;
   /** Stops consumption and requests cancellation of the remote invocation. */
-  return(value?: unknown): Promise<IteratorResult<JsonValue>>;
-  throw(error?: unknown): Promise<IteratorResult<JsonValue>>;
+  return(value?: unknown): Promise<IteratorResult<Item>>;
+  throw(error?: unknown): Promise<IteratorResult<Item>>;
   /** Discards buffered items, including after completion. Reason is local AbortError.cause. */
   cancel(reason?: unknown): void;
 }
@@ -182,8 +183,54 @@ export class LimitError extends RealtimeError {
   constructor(message?: string, options?: RealtimeErrorOptions);
 }
 
-/** Use public Python identifiers of at most 128 code points for all targets. */
-export class RealtimeClient {
+// Walk the declared fields so payload interfaces need no string index signature.
+type JsonFields<T> = T extends JsonValue ? T
+  : T extends (...args: never[]) => unknown ? never
+  : T extends object ? { [P in keyof T]: JsonFields<T[P]> }
+  : never;
+
+type EntryFields<T, ExtraResult> = {
+  [P in keyof T]: P extends 'kwargs'
+    ? Exclude<JsonFields<T[P]>, readonly unknown[]>
+    : JsonFields<T[P]> | (P extends 'result' ? ExtraResult : never)
+};
+type Entries<T, Shape, ExtraResult = never> = {
+  [K in keyof T]: Shape & EntryFields<T[K], ExtraResult>
+};
+type Call = { args: readonly unknown[]; kwargs?: object };
+type HubSections = Partial<Record<'methods' | 'streams' | 'events' | 'handlers', object>>;
+
+interface Contract<Hub extends HubSections> {
+  methods?: Entries<Hub['methods'], Call & { result: unknown }>;
+  streams?: Entries<Hub['streams'], Call & { item: unknown }>;
+  events?: Entries<Hub['events'], readonly unknown[]>;
+  handlers?: Entries<Hub['handlers'], { args: readonly unknown[]; result: unknown }, void>;
+}
+
+type DynamicHub = {
+  methods: Record<string, { args: JsonValue[]; result: JsonValue }>;
+  streams: Record<string, { args: JsonValue[]; item: JsonValue }>;
+  events: Record<string, JsonValue[]>;
+  handlers: Record<string, { args: JsonValue[]; result: JsonValue | void }>;
+};
+
+type Catalog<Hub, Section extends keyof DynamicHub> =
+  Section extends keyof Hub ? NonNullable<Hub[Section]> : DynamicHub[Section];
+type OptionsFor<C> = 'kwargs' extends keyof C
+  ? Omit<InvocationOptions, 'kwargs'> & Pick<C, 'kwargs'>
+  : InvocationOptions;
+type CallParameters<C extends Call> = C extends { kwargs: object }
+  ? [args: C['args'], options: OptionsFor<C>]
+  : [] extends C['args']
+    ? [args?: C['args'], options?: OptionsFor<C>]
+    : [args: C['args'], options?: OptionsFor<C>];
+
+/**
+ * Optionally describe methods, streams, events and handlers by target name.
+ * Undeclared sections use the dynamic JSON API. Contracts are compile-time only.
+ * Use public Python identifiers of at most 128 code points for all targets.
+ */
+export class RealtimeClient<Hub extends Contract<Hub> = {}> {
   constructor(url: RealtimeUrl, options?: RealtimeClientOptions);
   readonly state: RealtimeState;
   /** null unless state is connected. */
@@ -195,12 +242,21 @@ export class RealtimeClient {
   /** Permanent shutdown; this client cannot reconnect afterward. */
   dispose(): Promise<void>;
   /** Requires connected state; never queues or replays disconnected calls. */
-  invoke(target: string, args?: JsonValue[], options?: InvocationOptions): Promise<JsonValue>;
+  invoke<K extends keyof Catalog<Hub, 'methods'> & string>(
+    target: K, ...parameters: CallParameters<Catalog<Hub, 'methods'>[K]>
+  ): Promise<Catalog<Hub, 'methods'>[K]['result']>;
   /** Eager: starts the invocation immediately; consume or cancel it. */
-  stream(target: string, args?: JsonValue[], options?: InvocationOptions): RealtimeStream;
-  on(target: string, handler: RealtimeEventHandler): Unsubscribe;
+  stream<K extends keyof Catalog<Hub, 'streams'> & string>(
+    target: K, ...parameters: CallParameters<Catalog<Hub, 'streams'>[K]>
+  ): RealtimeStream<Catalog<Hub, 'streams'>[K]['item']>;
+  on<K extends keyof Catalog<Hub, 'events'> & string>(
+    target: K, handler: RealtimeEventHandler<Catalog<Hub, 'events'>[K]>
+  ): Unsubscribe;
   /** Only one registered method handler per target is allowed. */
-  handle(target: string, handler: RealtimeMethodHandler): Unsubscribe;
+  handle<K extends keyof Catalog<Hub, 'handlers'> & string>(
+    target: K,
+    handler: RealtimeMethodHandler<Catalog<Hub, 'handlers'>[K]['args'], Catalog<Hub, 'handlers'>[K]['result']>
+  ): Unsubscribe;
   /** Async observers coalesce: notifications are skipped while this handler is pending. */
   onState(handler: (change: RealtimeStateChange) => void): Unsubscribe;
   /** Async observers coalesce; at most 1024 unfinished observer callbacks are retained. */

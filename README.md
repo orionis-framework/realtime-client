@@ -1,32 +1,136 @@
-# Orionis Realtime JavaScript client
+<p align="center">
+  <a href="https://orionis-framework.com/">
+    <img src="https://raw.githubusercontent.com/orionis-framework/.github/main/profile/assets/orionis.jpg" width="100%" alt="Orionis Framework — Cosmo reaches for a shooting star" />
+  </a>
+</p>
 
-A dependency-free ESM client for **Orionis Realtime v1 over JSON WebSocket**. It manages the ready handshake, correlated calls, server events and callbacks, asynchronous streams, cancellation, bounded buffers, heartbeat, and transport reconnection.
+<p align="center">
+  <strong>Orionis Realtime for JavaScript and TypeScript</strong><br />
+  Call Hub methods, listen for events and stream data over a single WebSocket.
+</p>
 
-This client connects to `Route.hub(..., protocol="json")` endpoints. The Hub route selects the codec. Use a JSON Hub for this client. Other protocols such as MessagePack, SSE and SignalR are outside its scope.
+<p align="center">
+  <a href="#installation"><strong>Get started</strong></a> &nbsp;&nbsp;
+  <a href="#typescript"><strong>TypeScript</strong></a> &nbsp;&nbsp;
+  <a href="#public-api"><strong>API</strong></a> &nbsp;&nbsp;
+  <a href="https://docs.orionis-framework.com/en/realtime/javascript-client/"><strong>Documentation</strong></a> &nbsp;&nbsp;
+  <a href="https://github.com/orionis-framework/realtime-client/blob/master/README.es.md"><strong>En español</strong></a> &nbsp;&nbsp;
+  <a href="https://github.com/orionis-framework/framework"><strong>Framework</strong></a>
+</p>
 
-Tested with [Orionis Framework 1.24.0](https://github.com/orionis-framework/framework/tree/v1.24.0/orionis/realtime) on Granian ASGI and RSGI. The npm package follows its own version sequence.
-
-[Documentación en español](./README.es.md) · [Framework guides](https://docs.orionis-framework.com/en/realtime)
+<p align="center">
+  <a href="https://github.com/orionis-framework/realtime-client/releases"><img src="https://img.shields.io/github/package-json/v/orionis-framework/realtime-client?label=Client&amp;style=flat-square&amp;labelColor=152746&amp;color=007b91" alt="Client version" /></a>
+  <a href="#typescript"><img src="https://img.shields.io/badge/TypeScript-TS%20%2F%20TSX-26659a?style=flat-square&amp;labelColor=152746&amp;logo=typescript&amp;logoColor=white" alt="TypeScript declarations included" /></a>
+  <a href="https://github.com/orionis-framework/realtime-client/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/orionis-framework/realtime-client/ci.yml?branch=master&amp;label=Tests&amp;style=flat-square&amp;labelColor=152746" alt="Test suite on master" /></a>
+  <a href="https://github.com/orionis-framework/realtime-client/blob/master/LICENSE"><img src="https://img.shields.io/badge/License-MIT-ffce54?style=flat-square&amp;labelColor=152746" alt="MIT license" /></a>
+</p>
 
 ## Installation
 
-### npm
+Use a modern browser or Node.js 22+ with native `WebSocket`, `AbortController` and `TextEncoder`. The client ships as an ES module with built-in types and zero runtime dependencies.
+
+Install **1.1.0** directly from [GitHub Releases](https://github.com/orionis-framework/realtime-client/releases/tag/v1.1.0). The package name alone currently resolves to an older version on npm.
 
 ```bash
-npm install @orionis-framework/realtime-client
+npm install https://github.com/orionis-framework/realtime-client/releases/download/v1.1.0/orionis-framework-realtime-client-1.1.0.tgz
 ```
+
+For an offline install, download `orionis-framework-realtime-client-1.1.0.tgz` and `SHA256SUMS.txt` from the same release, verify the checksum and run `npm install ./orionis-framework-realtime-client-1.1.0.tgz`.
+
+Connect to an Orionis JSON Hub registered with `Route.hub(..., protocol="json")`. The client speaks **Realtime v1** and is tested against [Orionis Framework 1.24.0](https://github.com/orionis-framework/framework/tree/v1.24.0/orionis/realtime) on Granian ASGI and RSGI.
+
+## Send your first message
+
+Set up the [chat Hub and route](https://docs.orionis-framework.com/en/realtime/chat/) and run this example in your frontend on the same origin. Use a bundler or follow the [direct browser import](#direct-browser-import) instructions. The Hub joins the connection to the `lobby` room during `onConnect()` and sends each message to everyone in the room.
 
 ```javascript
 import { RealtimeClient } from "@orionis-framework/realtime-client";
+
+const client = new RealtimeClient("/realtime/chat/lobby");
+const unsubscribe = client.on("message", ([message]) => {
+    console.log(message.author, message.text);
+});
+
+try {
+    await client.connect();
+    const delivery = await client.invoke("publish", [
+        { author: "Ada", text: "Hello, lobby!" },
+    ]);
+    console.log(delivery.delivered, delivery.failed);
+} finally {
+    unsubscribe();
+    await client.dispose();
+}
 ```
 
-The package is ESM-only, includes TypeScript declarations, and has no runtime dependencies. Consumers need no build step. Use a modern browser or Node.js 22 or newer with native `WebSocket`, `AbortController`, and `TextEncoder` support. Importing the module creates no connection.
+The `message` event carries the chat text. The result of `publish` counts transport deliveries. A timeout can occur after the server has already sent the message, so retrying automatically can create duplicates.
+
+## TypeScript
+
+Describe the same Hub in `chat.ts`. `RealtimeClient<ChatHub>` checks method and event names, infers the payload of `message` and returns a typed acknowledgement from `publish`. The package includes `index.d.ts`, so both `.ts` and `.tsx` files use the same import as JavaScript.
+
+```ts
+import { RealtimeClient } from "@orionis-framework/realtime-client";
+
+type Draft = { author: string; text: string };
+type Message = Draft & { room: string; sender: string };
+type Delivery = { delivered: number; failed: number };
+
+type ChatHub = {
+    methods: { publish: { args: [message: Draft]; result: Delivery } };
+    events: { message: [message: Message] };
+};
+
+export const chat = new RealtimeClient<ChatHub>("/realtime/chat/lobby");
+
+export async function send(message: Draft) {
+    await chat.connect();
+    const { delivered, failed } = await chat.invoke("publish", [message]);
+    return { delivered, failed };
+}
+```
+
+Each contract section is optional. A declared section checks the names you list. Omitted sections keep the dynamic JSON API, as does `new RealtimeClient(url)`. Validate untrusted data at runtime.
+
+| Section | Example entry | Client call |
+| --- | --- | --- |
+| `methods` | `publish: { args: [Draft]; result: Delivery }` | `invoke("publish", [draft])` |
+| `streams` | `updates: { args: [number]; item: number }` | `stream("updates", [3])` |
+| `events` | `message: [Message]` | `on("message", ([message]) => …)` |
+| `handlers` | `confirmAction: { args: [string]; result: boolean }` | `handle("confirmAction", ([id]) => …)` |
+
+Declare named arguments with `kwargs: { room: string }` or `kwargs?: { room: string }` on a method or stream. For a call with only required named arguments, pass an empty positional array, as in `client.invoke("count", [], { kwargs: { room: "lobby" } })`.
+
+### React and TSX
+
+In a React project, subscribe from `LatestMessage.tsx`. The effect returns the unsubscribe function, so React removes this listener when the component unmounts.
+
+```tsx
+import { useEffect, useState } from "react";
+import { chat } from "./chat.js";
+
+export function LatestMessage() {
+    const [latest, setLatest] = useState("");
+
+    useEffect(() => {
+        return chat.on("message", ([message]) => {
+            setLatest(message.author + ": " + message.text);
+        });
+    }, []);
+
+    return <output>{latest}</output>;
+}
+```
+
+The application owns the shared connection. Call `await chat.connect()` when entering the room to receive messages before sending one. Use `await chat.stop()` when leaving and `await chat.dispose()` when the application is finished with the client.
+
+## Browser setup
 
 ### Direct browser import
 
 Copy `node_modules/@orionis-framework/realtime-client/orionis-realtime.js` into your application's served asset directory and import it from another module or `<script type="module">`. Adjust the import URL to match that location. A browser must load these files over HTTP(S).
 
-The browser examples below place both JavaScript modules in the same directory:
+When serving both files from the same directory, replace the package import with this relative path.
 
 ```javascript
 import { RealtimeClient } from "./orionis-realtime.js";
@@ -41,55 +145,6 @@ CORS_ALLOW_ORIGINS="list:['http://localhost:5173']"
 ```
 
 Keep the application's other trusted origins and restart Orionis. Use the exact scheme, hostname and port, without a path. `localhost` and `127.0.0.1` are distinct hosts. The server checks the WebSocket upgrade before invoking the Hub. A Node.js connection without an `Origin` header can succeed even when a browser is rejected with HTTP 403.
-
-## Quick start with the documented chat
-
-Configure the [chat Hub and route](https://docs.orionis-framework.com/en/realtime/chat) first. That example provides `/realtime/chat/{room:slug}`, the `publish` method, and the `message` event; joining the URL's room occurs in the server's `onConnect()`.
-
-This browser module connects to `lobby`, prints incoming messages, publishes one message, then shuts down:
-
-```javascript
-import { RealtimeClient, RemoteError } from "./orionis-realtime.js";
-
-const url = new URL("/realtime/chat/lobby", location.href);
-url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-
-const client = new RealtimeClient(url);
-const removeMessage = client.on("message", ([message]) => {
-    console.log("Chat message:", message);
-});
-const removeState = client.onState(({ state, previous, attempt }) => {
-    console.log(previous, "→", state, "attempt", attempt);
-});
-const removeError = client.onError((error) => {
-    console.error(error.code, error.message);
-});
-
-try {
-    await client.connect();
-    console.log("Connection:", client.connectionId);
-
-    const delivery = await client.invoke(
-        "publish",
-        [{ author: "Ada", text: "Hello from the downloadable client" }],
-        { timeoutMs: 10000, serverTimeout: 5 },
-    );
-    console.log("Delivery acknowledgement:", delivery);
-} catch (error) {
-    if (error instanceof RemoteError) {
-        console.error("The Hub rejected the call:", error.code, error.message);
-    } else {
-        console.error(error);
-    }
-} finally {
-    removeMessage();
-    removeState();
-    removeError();
-    await client.dispose();
-}
-```
-
-Keep the client connected for an interactive page and dispose it when that component is removed. An acknowledgement is not a persistence or display guarantee. A timeout or connection loss does not prove that a remote operation did not run; do not automatically resend mutations.
 
 ## Public API
 
@@ -120,7 +175,7 @@ In a browser, relative URLs resolve against the current page. HTTP(S) URLs are n
 
 ## Consuming a stream
 
-Set up the [FeedHub example](https://docs.orionis-framework.com/en/realtime/protocol-and-streaming) providing `/realtime/feed` and `updates(count)`:
+Set up the [FeedHub example](https://docs.orionis-framework.com/en/realtime/protocol-and-streaming/) providing `/realtime/feed` and `updates(count)`:
 
 ```javascript
 import { RealtimeClient } from "./orionis-realtime.js";
@@ -172,7 +227,7 @@ Cancellation requests cannot undo side effects already completed on the server.
 
 ## Handling a call from the server
 
-The [ConfirmationHub example](https://docs.orionis-framework.com/en/realtime/protocol-and-streaming) calls `confirmAction` on one client. Register the handler before connecting:
+The [ConfirmationHub example](https://docs.orionis-framework.com/en/realtime/protocol-and-streaming/) calls `confirmAction` on one client. Register the handler before connecting:
 
 ```javascript
 const removeConfirmation = client.handle(
@@ -269,7 +324,7 @@ Type declarations describe JSON results; they do not replace server-side validat
 
 ## Development
 
-The root `orionis-realtime.js` is both the source and the standalone distribution; public types are in `index.d.ts`. Tests, shared fixtures, and TypeScript consumers live in `test/`. The only maintenance script, `scripts/test-package.mjs`, validates the published archive.
+Start in the repository root. `orionis-realtime.js` is the standalone module, `index.d.ts` contains the public types and `scripts/test-package.mjs` checks the actual archive.
 
 ```bash
 npm ci
@@ -278,7 +333,7 @@ npm run check
 
 The checks cover JavaScript syntax, client behavior, native WebSocket interoperability, and positive and negative TypeScript consumers. They also create a real tarball, check its exact contents and npm SHA-512 integrity, install it offline in an isolated consumer, and verify imports and declarations. No build or custom integrity manifest is needed. Tests and development dependencies are excluded from the package.
 
-Use `npm run test:coverage` for runtime coverage. CI runs the validation through `npm pack --dry-run` on Node.js 22 and 24, on Windows and Linux. Keep both README translations and `test/types.ts` in agreement with public API changes.
+Use `npm run test:coverage` for runtime coverage. CI runs the validation through `npm pack --dry-run` on Node.js 22 and 24, on Windows and Linux. When changing the API, update both guides and the `test/types.ts` and `test/consumer.tsx` examples. Both compile with NodeNext and Bundler resolution.
 
 ### Real framework integration
 
@@ -290,19 +345,21 @@ npm run check:release
 
 This checks the npm archive and runs server integration tests. CI exercises the pinned framework source on Node.js 22 and 24 and repeats the integration tests against the published PyPI wheel on Node.js 24. Python and Orionis are only needed for integration tests.
 
-## Publishing
+### Release artifacts
 
-GitHub Actions validates each push. Publication to npm is manual. Download the verified archive from the matching GitHub release draft or run `npm pack` after `npm run check:release` passes. Check its version and checksum before publishing with an authorized organization account.
+After `npm run check:release` passes, `npm pack` creates the installable archive. The `prepack` hook repeats the local package checks. Attach the tested archive and `SHA256SUMS.txt` to the matching [GitHub release](https://github.com/orionis-framework/realtime-client/releases). Publishing that same archive to npm is a separate manual step.
 
-```bash
-npm login --registry=https://registry.npmjs.org/
-npm whoami --registry=https://registry.npmjs.org/
-npm publish ./orionis-framework-realtime-client-1.0.3.tgz --dry-run
-npm publish ./orionis-framework-realtime-client-1.0.3.tgz --access public
-```
+## Contributing
 
-The `prepack` hook runs the local checks when building the archive. Publishing the same tarball preserves its tested contents. Only the last command uploads it to npm. Verify the published package before making the GitHub release public. See [CHANGELOG.md](./CHANGELOG.md) for release notes.
+<a href="https://orionis-framework.com/en/cosmo/"><img align="right" width="78" src="https://raw.githubusercontent.com/orionis-framework/.github/main/profile/assets/cosmo-wave.webp" alt="Meet Cosmo, the Orionis mascot" /></a>
 
-## License
+Share an idea in [Discussions](https://github.com/orgs/orionis-framework/discussions) or [report a bug](https://github.com/orionis-framework/realtime-client/issues) with a minimal reproduction, the client and framework versions, and the browser or Node.js version.
 
-MIT. The original copyright and complete notice are preserved in [LICENSE](./LICENSE) and the standalone module.
+[Changelog](https://github.com/orionis-framework/realtime-client/blob/master/CHANGELOG.md) · [Framework](https://github.com/orionis-framework/framework) · [Documentation](https://docs.orionis-framework.com/en/realtime/) · [Sponsor Orionis](https://github.com/sponsors/rmunate)
+
+---
+
+<p align="center">
+  Created and maintained by <a href="https://github.com/rmunate">Raúl Mauricio Uñate Castro</a><br />
+  Released under the <a href="https://github.com/orionis-framework/realtime-client/blob/master/LICENSE">MIT license</a>.
+</p>

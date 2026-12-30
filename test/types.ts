@@ -126,3 +126,78 @@ export function rejectMutableState(): void {
     const invalidState: RealtimeState = "open";
     void invalidState;
 }
+
+interface Message {
+    author: string;
+    text: string;
+}
+interface Room {
+    room: string;
+}
+interface Methods {
+    publish: { args: [message: Message]; result: { id: string } };
+    count: { args: []; kwargs: Room; result: number };
+    ping: { args: []; result: null };
+    echo: { args: [value: JsonValue]; result: JsonValue };
+}
+interface Chat {
+    methods: Methods;
+    streams: { updates: { args: [limit?: number]; kwargs?: Room; item: Message } };
+    events: { message: [message: Message] };
+    handlers: {
+        confirm: { args: [id: string]; result: boolean };
+        refresh: { args: []; result: void };
+    };
+}
+
+const chat = new RealtimeClient<Chat>(url, options);
+export async function exerciseContract(message: Message): Promise<string> {
+    const delivery = await chat.invoke("publish", [message], invocation);
+    const count: number = await chat.invoke("count", [], { kwargs: { room: "lobby" }, timeoutMs: 200 });
+    const pong: null = await chat.invoke("ping");
+    await chat.invoke("echo", [kwargs]);
+    const updates: RealtimeStream<Message> = chat.stream("updates");
+    const filtered = chat.stream("updates", [count], { kwargs: { room: "lobby" } });
+    for await (const item of filtered) item.text.toUpperCase();
+    updates.cancel(pong);
+    chat.on("message", ([received]) => { received.author.toUpperCase(); });
+    chat.handle("confirm", async ([id], { signal }) => !signal.aborted && id === delivery.id);
+    chat.handle("refresh", () => {});
+    return delivery.id;
+}
+
+export function rejectInvalidContractCalls(): void {
+    // @ts-expect-error This name belongs to streams, not methods.
+    void chat.invoke("updates");
+    // @ts-expect-error A required positional argument cannot be omitted.
+    void chat.invoke("publish");
+    // @ts-expect-error The message needs an author and text.
+    void chat.invoke("publish", [{ text: "hello" }]);
+    // @ts-expect-error A required keyword argument needs an options object.
+    void chat.invoke("count", []);
+    // @ts-expect-error The keyword room is a string.
+    void chat.invoke("count", [], { kwargs: { room: 3 } });
+    // @ts-expect-error The optional limit is numeric.
+    chat.stream("updates", ["many"]);
+    // @ts-expect-error The stream's optional kwargs must match the contract.
+    chat.stream("updates", [], { kwargs: { group: "lobby" } });
+    // @ts-expect-error The event payload is a message.
+    chat.on("message", ([received]) => { received.toUpperCase(); });
+    // @ts-expect-error The RPC handler must return a boolean.
+    chat.handle("confirm", async ([id]) => id);
+    // @ts-expect-error A contract must not allow non-JSON inputs.
+    new RealtimeClient<{ methods: { publish: { args: [Date]; result: string } } }>(url);
+    // @ts-expect-error Keyword arguments must be a named object.
+    new RealtimeClient<{ methods: { publish: { args: []; kwargs: string[]; result: null } } }>(url);
+}
+
+export function exercisePartialContract(): void {
+    const partial = new RealtimeClient<{ events: { connected: [] } }>(url);
+    partial.on("connected", () => {});
+    // @ts-expect-error Declared sections reject unknown targets.
+    partial.on("missing", () => {});
+    // Undeclared sections still accept dynamic targets and JSON data.
+    void partial.invoke("publish", [true], invocation);
+    partial.stream("updates").cancel();
+    partial.handle("confirm", methodHandler);
+}

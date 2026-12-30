@@ -131,14 +131,15 @@ await standaloneClient.dispose();
 `);
     run(process.execPath, ["smoke.mjs"], consumer);
 
-    // Reuse the complete type suite against the installed package.
-    await copyFile(join(root, "test", "types.ts"), join(consumer, "types.ts"));
-    await copyFile(join(root, "test", "tsconfig.json"), join(consumer, "tsconfig.json"));
+    // Resolve both consumers through the installed package's public exports.
+    for (const file of ["types.ts", "consumer.tsx", "tsconfig.json"]) {
+        await copyFile(join(root, "test", file), join(consumer, file));
+    }
     const compiler = join(root, "node_modules", "typescript", "bin", "tsc");
     run(process.execPath, [compiler, "-p", "tsconfig.json"], consumer);
     run(process.execPath, [compiler, "-p", "tsconfig.json", "--module", "ESNext", "--moduleResolution", "Bundler"], consumer);
 
-    console.log(`OK: real npm archive, ${expectedPaths.length} files, SHA-512 integrity, offline installation, ESM and TypeScript consumers.`);
+    console.log(`OK: real npm archive, ${expectedPaths.length} files, SHA-512 integrity, offline installation, ESM, TS and TSX consumers (NodeNext and Bundler).`);
 } finally {
     assert.equal(dirname(resolve(temporary)), resolve(tmpdir()), "Temporary cleanup must stay inside the OS temp directory");
     assert.ok(basename(temporary).startsWith("orionis-package-"), "Unexpected cleanup target");

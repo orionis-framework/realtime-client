@@ -3,6 +3,7 @@
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "jsx": "preserve",
     "lib": [
       "ES2022",
       "DOM",
@@ -18,6 +19,7 @@
     "noEmit": true
   },
   "files": [
-    "types.ts"
+    "types.ts",
+    "consumer.tsx"
   ]
 }

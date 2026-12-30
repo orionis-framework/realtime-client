@@ -1,7 +1,7 @@
 {
   "name": "@orionis-framework/realtime-client",
-  "version": "1.0.3",
-  "description": "Dependency-free JavaScript client for the Orionis Realtime v1 JSON protocol.",
+  "version": "1.1.0",
+  "description": "Dependency-free JavaScript client with typed Hub contracts for Orionis Realtime v1 over WebSocket.",
   "keywords": [
     "orionis",
     "realtime",

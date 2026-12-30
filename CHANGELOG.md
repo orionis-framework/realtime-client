@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+
+- Describe a Hub with `RealtimeClient<Hub>` to check method names, positional and keyword arguments, results, stream items, events and client callbacks in TypeScript. Each section is optional. Existing JavaScript and untyped Hub calls keep their behavior.
+- Use the bundled declarations in `.ts` and `.tsx` projects without a separate types package. Test both file types against the installed archive with NodeNext and Bundler resolution.
+- Add a typed chat example and a React subscription with cleanup to the English and Spanish guides.
+
+The [GitHub release](https://github.com/orionis-framework/realtime-client/releases/tag/v1.1.0) includes the changes from 1.0.3, an installable archive and its SHA-256 checksum. The JSON v1 wire protocol and runtime dependencies are unchanged.
+
 ## 1.0.3
 
 ### Orionis Framework 1.24.0
