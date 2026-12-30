@@ -29,13 +29,13 @@
 
 Use a modern browser or Node.js 22+ with native `WebSocket`, `AbortController` and `TextEncoder`. The client ships as an ES module with built-in types and zero runtime dependencies.
 
-Install **1.1.0** directly from [GitHub Releases](https://github.com/orionis-framework/realtime-client/releases/tag/v1.1.0). The package name alone currently resolves to an older version on npm.
+Download the [1.1.0 package](https://github.com/orionis-framework/realtime-client/releases/download/v1.1.0/orionis-framework-realtime-client-1.1.0.tgz) to your project directory and verify its SHA-256 digest against [SHA256SUMS.txt](https://github.com/orionis-framework/realtime-client/releases/download/v1.1.0/SHA256SUMS.txt). Install the downloaded file from that directory.
 
 ```bash
-npm install https://github.com/orionis-framework/realtime-client/releases/download/v1.1.0/orionis-framework-realtime-client-1.1.0.tgz
+npm install ./orionis-framework-realtime-client-1.1.0.tgz
 ```
 
-For an offline install, download `orionis-framework-realtime-client-1.1.0.tgz` and `SHA256SUMS.txt` from the same release, verify the checksum and run `npm install ./orionis-framework-realtime-client-1.1.0.tgz`.
+Keep the archive at the same relative path for future installs, including CI. This works with [npm 12's default settings](https://docs.npmjs.com/cli/v12/using-npm/config/#allow-remote). Installing by package name alone currently selects an older version from the registry.
 
 Connect to an Orionis JSON Hub registered with `Route.hub(..., protocol="json")`. The client speaks **Realtime v1** and is tested against [Orionis Framework 1.24.0](https://github.com/orionis-framework/framework/tree/v1.24.0/orionis/realtime) on Granian ASGI and RSGI.
 

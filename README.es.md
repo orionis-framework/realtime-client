@@ -29,13 +29,13 @@
 
 Usa un navegador moderno o Node.js 22+ con `WebSocket`, `AbortController` y `TextEncoder` nativos. El cliente se distribuye como módulo ES con tipos incluidos y sin dependencias de ejecución.
 
-Instala la versión **1.1.0** desde [GitHub Releases](https://github.com/orionis-framework/realtime-client/releases/tag/v1.1.0). Si usas solo el nombre del paquete, npm instala una versión anterior.
+Descarga el [paquete 1.1.0](https://github.com/orionis-framework/realtime-client/releases/download/v1.1.0/orionis-framework-realtime-client-1.1.0.tgz) en la raíz de tu proyecto y compara su suma SHA-256 con la de [SHA256SUMS.txt](https://github.com/orionis-framework/realtime-client/releases/download/v1.1.0/SHA256SUMS.txt). Instala el archivo descargado desde esa carpeta.
 
 ```bash
-npm install https://github.com/orionis-framework/realtime-client/releases/download/v1.1.0/orionis-framework-realtime-client-1.1.0.tgz
+npm install ./orionis-framework-realtime-client-1.1.0.tgz
 ```
 
-Para instalar sin conexión, descarga `orionis-framework-realtime-client-1.1.0.tgz` y `SHA256SUMS.txt` de la misma versión, verifica la suma de comprobación y ejecuta `npm install ./orionis-framework-realtime-client-1.1.0.tgz`.
+Conserva el archivo en la misma ruta relativa para las próximas instalaciones, incluso en CI. Este método funciona con la [configuración predeterminada de npm 12](https://docs.npmjs.com/cli/v12/using-npm/config/#allow-remote). Si usas solo el nombre del paquete, el registro instala una versión anterior.
 
 Conéctate a un Hub JSON registrado con `Route.hub(..., protocol="json")`. El cliente usa **Realtime v1** y se prueba con [Orionis Framework 1.24.0](https://github.com/orionis-framework/framework/tree/v1.24.0/orionis/realtime) sobre Granian ASGI y RSGI.
 
